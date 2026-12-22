@@ -1,0 +1,88 @@
+# The invalid test files: one line for each "invalid.*" file of
+# data/files.txt. tests/check-invalid.sh runs each line, and "make check"
+# runs tests/check-invalid.sh.
+#
+# A line has three fields, separated by one TAB:
+#   <folder>/<file>   the file in $TINYZIM_DATA
+#   <operation>       info, ls, cat <namespace>/<path>, or check
+#   <reason>          the section of the ZIM specification, and the defect
+#
+# The operation must fail cleanly: exit code 2, no signal, no sanitizer
+# report, one line on stderr, within 10 s. It is an operation that reads the
+# part of the file with the defect. "info" reads only the header, the
+# first item of the cluster pointer list (the position of cluster 0, which
+# is an end of the space of the MIME type list), and the MIME type list;
+# "ls" also reads the path pointer list and each entry; "cat" also reads
+# the cluster pointer list and one cluster; "check" also reads the title
+# pointer list, each cluster, and the MD5. Cluster 0 and
+# cluster 1 are the clusters of <folder>/small.zim, in the order of the
+# cluster pointer list.
+#
+# The specification: https://wiki.openzim.org/wiki/ZIM_file_format
+# (revision of 2026-09-12). Lines that start with '#' and empty lines are
+# not lines of a file.
+noTitleListingV0/invalid.bad_mimetype_in_dirent.zim	ls	Content Entry: mimetype is a MIME type number of the MIME type list; one entry has the number 1234, and the list is shorter
+noTitleListingV0/invalid.bad_mimetype_list.zim	info	MIME Type List: the MIME types are zero-terminated strings, and an empty string ends the list; the list follows directly after the header, so it ends before the next part of the archive. This list is text with no zero byte up to cluster 0 (at 2048), so open fails at the MIME type list
+noTitleListingV0/invalid.invalid_checksumpos.zim	check	Header: checksumPos points always 16 bytes before the end of the archive; here it is 0
+noTitleListingV0/invalid.invalid_mimelistpos.zim	info	Header and MIME Type List: the MIME type list follows directly after the header, so mimeListPos is the size of the header, 80; here it is 0
+noTitleListingV0/invalid.misaligned_offset_of_first_blob_in_cluster_10.zim	cat C/favicon.png	Clusters: the number of offsets is the first offset divided by OFFSET_SIZE; the first offset of cluster 1 is 10, which is not a multiple of OFFSET_SIZE (4)
+noTitleListingV0/invalid.misaligned_offset_of_first_blob_in_cluster_11.zim	cat C/favicon.png	Clusters: the number of offsets is the first offset divided by OFFSET_SIZE; the first offset of cluster 1 is 11, which is not a multiple of OFFSET_SIZE (4)
+noTitleListingV0/invalid.misaligned_offset_of_first_blob_in_cluster_9.zim	cat C/favicon.png	Clusters: the number of offsets is the first offset divided by OFFSET_SIZE; the first offset of cluster 1 is 9, which is not a multiple of OFFSET_SIZE (4)
+noTitleListingV0/invalid.nonsorted_dirent_table.zim	check	Path Pointer List: the directory entries are always ordered by <namespace><path>; two items of the list are exchanged
+noTitleListingV0/invalid.offset_in_cluster.zim	cat C/favicon.png	Clusters: the size of a blob is the difference of two consecutive offsets; the second offset of cluster 1 is 0xffffffff, out of the cluster
+noTitleListingV0/invalid.outofbounds_clusterptrpos.zim	cat C/main.html	Header: clusterPtrPos is the position of the cluster pointer list; here it is out of the archive
+noTitleListingV0/invalid.outofbounds_first_clusterptr.zim	cat C/main.html	Cluster Pointer List: an item is the position of a cluster; the first item is out of the archive
+noTitleListingV0/invalid.outofbounds_first_direntptr.zim	ls	Path Pointer List: an item is the position of a directory entry; the first item is out of the archive
+noTitleListingV0/invalid.outofbounds_last_direntptr.zim	ls	Path Pointer List: an item is the position of a directory entry; the last item is out of the archive
+noTitleListingV0/invalid.outofbounds_urlptrpos.zim	ls	Header: pathPtrPos (urlPtrPos before 2024) is the position of the path pointer list; here the list is out of the archive
+noTitleListingV0/invalid.smaller_than_header.zim	info	Header: the header has 80 bytes (checksumPos is at offset 72, length 8); the file has 40 bytes
+noTitleListingV0/invalid.too_large_offset_of_first_blob_in_cluster.zim	cat C/favicon.png	Clusters: the number of offsets is the first offset divided by OFFSET_SIZE; the first offset of cluster 1 is 72 in place of 20, so the reader takes blob data as offsets
+noTitleListingV0/invalid.too_small_offset_of_first_blob_in_cluster_0.zim	cat C/favicon.png	Clusters: there is always one more offset than blobs, so the first offset is at least 2 x OFFSET_SIZE (8); the first offset of cluster 1 is 0
+noTitleListingV0/invalid.too_small_offset_of_first_blob_in_cluster_4.zim	cat C/favicon.png	Clusters: there is always one more offset than blobs, so the first offset is at least 2 x OFFSET_SIZE (8); the first offset of cluster 1 is 4
+noTitleListingV0/invalid.too_small_offset_of_first_blob_in_cluster_7.zim	cat C/favicon.png	Clusters: there is always one more offset than blobs, so the first offset is at least 2 x OFFSET_SIZE (8); the first offset of cluster 1 is 7
+nons/invalid.bad_mimetype_in_dirent.zim	ls	Content Entry: mimetype is a MIME type number of the MIME type list; one entry has the number 1234, and the list is shorter
+nons/invalid.bad_mimetype_list.zim	ls	MIME Type List: the MIME types are zero-terminated strings, and an empty string ends the list; the list follows directly after the header, so it ends before the next part of the archive. This list is text with no zero byte up to cluster 0 (at 1024), so open fails at the MIME type list, before ls reads an entry
+nons/invalid.invalid_checksumpos.zim	check	Header: checksumPos points always 16 bytes before the end of the archive; here it is 0
+nons/invalid.invalid_mimelistpos.zim	info	Header and MIME Type List: the MIME type list follows directly after the header, so mimeListPos is the size of the header, 80; here it is 0
+nons/invalid.misaligned_offset_of_first_blob_in_cluster_10.zim	cat C/favicon.png	Clusters: the number of offsets is the first offset divided by OFFSET_SIZE; the first offset of cluster 1 is 10, which is not a multiple of OFFSET_SIZE (4)
+nons/invalid.misaligned_offset_of_first_blob_in_cluster_11.zim	cat C/favicon.png	Clusters: the number of offsets is the first offset divided by OFFSET_SIZE; the first offset of cluster 1 is 11, which is not a multiple of OFFSET_SIZE (4)
+nons/invalid.misaligned_offset_of_first_blob_in_cluster_9.zim	cat C/favicon.png	Clusters: the number of offsets is the first offset divided by OFFSET_SIZE; the first offset of cluster 1 is 9, which is not a multiple of OFFSET_SIZE (4)
+nons/invalid.nonsorted_dirent_table.zim	check	Path Pointer List: the directory entries are always ordered by <namespace><path>; two items of the list are exchanged
+nons/invalid.nonsorted_title_index.zim	check	Title Pointer List: the list is ordered by <namespace><title>; two items of the list are exchanged
+nons/invalid.offset_in_cluster.zim	cat C/favicon.png	Clusters: the size of a blob is the difference of two consecutive offsets; the second offset of cluster 1 is 0xffffffff, out of the cluster
+nons/invalid.outofbounds_clusterptrpos.zim	cat C/main.html	Header: clusterPtrPos is the position of the cluster pointer list; here it is out of the archive
+nons/invalid.outofbounds_first_clusterptr.zim	cat C/main.html	Cluster Pointer List: an item is the position of a cluster; the first item is out of the archive
+nons/invalid.outofbounds_first_direntptr.zim	ls	Path Pointer List: an item is the position of a directory entry; the first item is out of the archive
+nons/invalid.outofbounds_first_title_entry.zim	check	Title Pointer List: an item is an entry number of the path pointer list; the first item is not less than entryCount
+nons/invalid.outofbounds_last_direntptr.zim	ls	Path Pointer List: an item is the position of a directory entry; the last item is out of the archive
+nons/invalid.outofbounds_last_title_entry.zim	check	Title Pointer List: an item is an entry number of the path pointer list; the last item is not less than entryCount
+nons/invalid.outofbounds_titleptrpos.zim	check	Title Pointer List: titlePtrPos is the position of the list, 4 bytes for each entry; here the list is out of the archive. check reads the title pointer list before the MD5 at checksumPos, and fails at the title pointer list (tz_title_list)
+nons/invalid.outofbounds_urlptrpos.zim	ls	Header: pathPtrPos (urlPtrPos before 2024) is the position of the path pointer list; here the list is out of the archive
+nons/invalid.smaller_than_header.zim	info	Header: the header has 80 bytes (checksumPos is at offset 72, length 8); the file has 40 bytes
+nons/invalid.too_large_offset_of_first_blob_in_cluster.zim	cat C/favicon.png	Clusters: the number of offsets is the first offset divided by OFFSET_SIZE; the first offset of cluster 1 is 72 in place of 24, so the reader takes blob data as offsets
+nons/invalid.too_small_offset_of_first_blob_in_cluster_0.zim	cat C/favicon.png	Clusters: there is always one more offset than blobs, so the first offset is at least 2 x OFFSET_SIZE (8); the first offset of cluster 1 is 0
+nons/invalid.too_small_offset_of_first_blob_in_cluster_4.zim	cat C/favicon.png	Clusters: there is always one more offset than blobs, so the first offset is at least 2 x OFFSET_SIZE (8); the first offset of cluster 1 is 4
+nons/invalid.too_small_offset_of_first_blob_in_cluster_7.zim	cat C/favicon.png	Clusters: there is always one more offset than blobs, so the first offset is at least 2 x OFFSET_SIZE (8); the first offset of cluster 1 is 7
+withns/invalid.bad_mimetype_in_dirent.zim	ls	Content Entry: mimetype is a MIME type number of the MIME type list; one entry has the number 1234, and the list is shorter
+withns/invalid.bad_mimetype_list.zim	ls	MIME Type List: the MIME types are zero-terminated strings, and an empty string ends the list; the list follows directly after the header, so it ends before the next part of the archive. This list is text with no zero byte up to cluster 0 (at 1024), so open fails at the MIME type list, before ls reads an entry
+withns/invalid.invalid_checksumpos.zim	check	Header: checksumPos points always 16 bytes before the end of the archive; here it is 0
+withns/invalid.invalid_mimelistpos.zim	info	Header and MIME Type List: the MIME type list follows directly after the header, so mimeListPos is the size of the header, 80; here it is 0
+withns/invalid.misaligned_offset_of_first_blob_in_cluster_10.zim	cat I/favicon.png	Clusters: the number of offsets is the first offset divided by OFFSET_SIZE; the first offset of cluster 1 is 10, which is not a multiple of OFFSET_SIZE (4)
+withns/invalid.misaligned_offset_of_first_blob_in_cluster_11.zim	cat I/favicon.png	Clusters: the number of offsets is the first offset divided by OFFSET_SIZE; the first offset of cluster 1 is 11, which is not a multiple of OFFSET_SIZE (4)
+withns/invalid.misaligned_offset_of_first_blob_in_cluster_9.zim	cat I/favicon.png	Clusters: the number of offsets is the first offset divided by OFFSET_SIZE; the first offset of cluster 1 is 9, which is not a multiple of OFFSET_SIZE (4)
+withns/invalid.nonsorted_dirent_table.zim	check	Path Pointer List: the directory entries are always ordered by <namespace><path>; two items of the list are exchanged
+withns/invalid.nonsorted_title_index.zim	check	Title Pointer List: the list is ordered by <namespace><title>; two items of the list are exchanged
+withns/invalid.offset_in_cluster.zim	cat I/favicon.png	Clusters: the size of a blob is the difference of two consecutive offsets; the second offset of cluster 1 is 0xffffffff, out of the cluster
+withns/invalid.outofbounds_clusterptrpos.zim	cat A/main.html	Header: clusterPtrPos is the position of the cluster pointer list; here it is out of the archive
+withns/invalid.outofbounds_first_clusterptr.zim	cat A/main.html	Cluster Pointer List: an item is the position of a cluster; the first item is out of the archive
+withns/invalid.outofbounds_first_direntptr.zim	ls	Path Pointer List: an item is the position of a directory entry; the first item is out of the archive
+withns/invalid.outofbounds_first_title_entry.zim	check	Title Pointer List: an item is an entry number of the path pointer list; the first item is not less than entryCount
+withns/invalid.outofbounds_last_direntptr.zim	ls	Path Pointer List: an item is the position of a directory entry; the last item is out of the archive
+withns/invalid.outofbounds_last_title_entry.zim	check	Title Pointer List: an item is an entry number of the path pointer list; the last item is not less than entryCount
+withns/invalid.outofbounds_titleptrpos.zim	check	Title Pointer List: titlePtrPos is the position of the list, 4 bytes for each entry; here the list is out of the archive. check reads the title pointer list before the MD5 at checksumPos, and fails at the title pointer list (tz_title_list)
+withns/invalid.outofbounds_urlptrpos.zim	ls	Header: pathPtrPos (urlPtrPos before 2024) is the position of the path pointer list; here the list is out of the archive
+withns/invalid.smaller_than_header.zim	info	Header: the header has 80 bytes (checksumPos is at offset 72, length 8); the file has 40 bytes
+withns/invalid.too_large_offset_of_first_blob_in_cluster.zim	cat I/favicon.png	Clusters: the number of offsets is the first offset divided by OFFSET_SIZE; the first offset of cluster 1 is 76 in place of 16, so the reader takes blob data as offsets
+withns/invalid.too_small_offset_of_first_blob_in_cluster_0.zim	cat I/favicon.png	Clusters: there is always one more offset than blobs, so the first offset is at least 2 x OFFSET_SIZE (8); the first offset of cluster 1 is 0
+withns/invalid.too_small_offset_of_first_blob_in_cluster_4.zim	cat I/favicon.png	Clusters: there is always one more offset than blobs, so the first offset is at least 2 x OFFSET_SIZE (8); the first offset of cluster 1 is 4
+withns/invalid.too_small_offset_of_first_blob_in_cluster_7.zim	cat I/favicon.png	Clusters: there is always one more offset than blobs, so the first offset is at least 2 x OFFSET_SIZE (8); the first offset of cluster 1 is 7

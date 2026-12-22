@@ -1,0 +1,8 @@
+# The large test file of tinyzim: the "top 100" English Wikipedia of Kiwix
+# (2026-11-23), major version 6, minor version 3, 52402 entries, 379
+# clusters, no title pointer list. The sha256 is equal to the .sha256 file
+# of the server (measured on 2026-12-21). The file stays out of git.
+# scripts/get-data.sh --large downloads it into
+# $TINYZIM_DATA_LARGE/<folder>/<file>. make check-large reads it.
+# Each line: <address> <sha256> <size in bytes>
+https://download.kiwix.org/zim/wikipedia/wikipedia_en_100_full_2026-11.zim 33b2b1da5a5d6c1b082a2ef91d303361f9951c3b31183f99a4d55afe33edee07 364603062

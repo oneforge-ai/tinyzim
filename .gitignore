@@ -1,0 +1,14 @@
+# Build files of C
+/build/
+*.o
+*.a
+*.so
+*.d
+*.out
+# Python: an import of ref/zimref.py writes ref/__pycache__/
+__pycache__/
+# Test files: they are in $TINYZIM_DATA, never in git
+*.zim
+*.zim.*
+*.zima?
+*.part
