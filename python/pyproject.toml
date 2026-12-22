@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tinyzim"
+version = "0.1.0"
+description = "Read ZIM files (offline Wikipedia) with the call names of libzim.reader"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+
+[tool.setuptools]
+packages = ["tinyzim"]

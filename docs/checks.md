@@ -5,7 +5,7 @@ each of its tests passes.
 
 | Target | What it tests | What it needs |
 |--------|---------------|---------------|
-| `make check` | each test on this page, but not `check-m32`, `check-large`, and the three `check-4g` targets | the test files |
+| `make check` | each test on this page, but not `check-python`, `check-m32`, `check-large`, and the three `check-4g` targets | the test files |
 | `make check-ref` | the reference reader (`make check` runs it) | the test files |
 | `make check-shared` | the shared library (`make check` runs it) | the test files |
 | `make check-lib` | the rules of the library with `nm` (`make check` runs them): no exit, no abort, no print, no global data | nothing |
@@ -13,6 +13,7 @@ each of its tests passes.
 | `make check-fuzz` | copies of a test file with random changes | the test files |
 | `make check-fuzz-articles` | the same for the listings of titles | the test files |
 | `make check-large` | the tool on a file of 364603062 bytes | the large file |
+| `make check-python` | the Python module in `python/` | the test files, `python3-venv`, and a network connection |
 | `make check-4g` | positions above 4 GiB | a 32-bit C library |
 | `make check-4g-blobs` | blob offsets above 4 GiB | a 32-bit C library |
 | `make check-4g-window` | a new window of blob offsets above 4 GiB | a 32-bit C library |
@@ -440,3 +441,41 @@ The part declares each function that it calls with
 `t.struct(cls, "<C name>")`. It can import the ctypes copies of an earlier
 part (`from shared_core import EntryInfo`). It changes no earlier part.
 `tests/shared_lists.py` is the part of the list handle.
+
+## The Python module: make check-python
+
+`tests/check-python.sh` runs these parts at the same time. The parts
+"samples", "reader", "invalid", and "examples" run two times: with the normal
+C library, and with a C library that has the sanitizers for addresses and for
+undefined behavior.
+
+- **samples** (`tests/test_python_samples.py`): for each valid file of
+  `data/files.txt`, the module and `ref/zimref.py` give the same path, title,
+  MIME type, redirect target, size, and SHA-256 for each entry.
+- **reader** (`tests/test_python_reader.py`): paths of the two kinds of
+  namespaces, absent paths, redirects, metadata, split archives, the kept
+  clusters, threads, and objects that live longer than their archive. It also
+  compares the structs of the module with the structs of the header.
+- **invalid** (`tests/test_python_invalid.py`): each file of
+  `tests/invalid.txt`, cut files, and 180 files with random changes. A
+  different process reads each file, with and without kept clusters. It must
+  end with exit code 0 and with no text on stderr. A file with a defect that
+  `tinyzim info`, `ls`, or `cat` finds must give an exception. The module does
+  not compute the MD5, so it can read a file with a defect that only
+  `tinyzim check` finds.
+- **examples** (`tests/test_python_examples.py`): the programs of
+  `python/examples/` run, and they use only the names of `libzim.reader`.
+- **large-content** (`tests/test_python_large_content.py`): contents of
+  2147483658, 4294967295, and 4294967301 bytes have the correct size and
+  SHA-256. Each archive is smaller than 256 KiB, because its Zstandard frame
+  has only blocks that repeat one byte. This part runs only with the
+  sanitizers. It needs approximately 10 GB of memory and one minute.
+- **clusters** (`tests/test_python_clusters.py`): `tests/count-decoders.c`
+  counts each start of a decoder of libzstd and liblzma. In the order of the
+  paths, the count is not more than 2 times the number of clusters. In the
+  iteration over an archive, it is not more than the number of clusters, also
+  with a limit of 3 MiB.
+- **leaks** (`tests/check-python-leaks.sh`): LeakSanitizer gives no memory of
+  the C library after the module read 5 files.
+- **install** (`tests/check-python-install.sh`): `pip` installs the module
+  into a new virtual environment, and the module reads a file there.

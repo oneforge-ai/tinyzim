@@ -143,6 +143,12 @@ number that its copy was written for. The number increases by 1 when:
 
 A new function, a new enum constant, and a new `#define` do not increase it.
 
+The Python module in `python/` is such a caller. `python/tinyzim/_native.py`
+has its copy of the structs and of the signatures. The import fails when
+`tz_abi_version()` is not the number of that copy. A change of the ABI number
+needs a change of that file too. `pip` builds the C code into the package, so
+the module does not use `build/libtinyzim.so`.
+
 The SONAME of the library is `libtinyzim.so.<TZ_ABI_VERSION>`, now
 `libtinyzim.so.1`. `make shared` also makes the link
 `build/libtinyzim.so.1`, so that a program that you link with

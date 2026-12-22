@@ -110,6 +110,19 @@ Then build it and run it:
 The comments of `include/tinyzim.h` tell about each function and its errors.
 `docs/library.md` has an overview, and the rules of the shared library.
 
+## Use it from Python
+
+The folder `python/` has the module `tinyzim.reader`. It has the call names
+of `libzim.reader` for the reading of entries, with no search and no writer.
+It needs the packages of "Build it", and Python 3.10 or later:
+
+    python3 -m venv build/venv
+    build/venv/bin/pip install ./python
+    build/venv/bin/python python/examples/list_entries.py build/small.zim
+
+[`python/README.md`](python/README.md) tells which calls are absent, and how
+the module is different from `libzim.reader`. The module is not on PyPI.
+
 ## Check it
 
 `make check` compares the library with a second reader in Python
@@ -120,6 +133,10 @@ test files, and these packages:
     export TINYZIM_DATA=$HOME/tinyzim-data
     scripts/get-data.sh
     make check
+
+`make check-python` tests the Python module. It also needs the package
+`python3-venv` and a network connection, because `pip` downloads its build
+tool.
 
 `docs/checks.md` tells about each check, the test files, and the
 measurements. It also has the checks for a large file, for positions above
@@ -133,9 +150,9 @@ measurements. It also has the checks for a large file, for positions above
 - It reads major versions 5 and 6 of the format. It reads clusters with no
   compression, with XZ, and with Zstandard. It does not read the older
   compressions zlib and bzip2.
-- It keeps no cache. Each call for a content decompresses its cluster from
+- The C library keeps no cache. Each call for a content decompresses its cluster from
   the start. The cluster reader reads all contents of one cluster in one
-  pass.
+  pass. The Python module uses it, and it keeps the last clusters.
 - A handle is not safe for use by two threads at the same time.
 - No check ran on a 32-bit build with the decoders, on a big-endian system,
   or on an e-reader.

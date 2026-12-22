@@ -1,5 +1,7 @@
 # Build files of C
 /build/
+/python/build/
+/python/*.egg-info/
 *.o
 *.a
 *.so

@@ -36,7 +36,7 @@ TEST_SHA = tests/sha256.c tests/sha256.h
 
 .PHONY: check check-ref check-lib check-m32 check-fuzz check-fuzz-articles \
 	check-large check-4g check-4g-blobs check-4g-window check-shared \
-	lib shared tinyzim clean
+	check-python check-carry-on lib shared tinyzim clean
 
 # The change test with a seed: make check-fuzz SEED=<n> N=<count>.
 SEED ?= 1
@@ -168,6 +168,57 @@ check-shared: $(SHARED)
 	python3 tests/check-shared.py exports $(SHARED) include/tinyzim.h
 	CC="$(CC)" python3 tests/check-shared.py run $(SHARED) include/tinyzim.h
 	CC="$(CC)" bash tests/check-soname.sh $(SHARED)
+
+PY_MODULES = $(wildcard python/tinyzim/*.py)
+PY = $(BUILD)/python
+PY_ASAN = $(BUILD)/python-asan
+PY_LIB = tinyzim/_libtinyzim.so
+PIC_ASAN_CFLAGS = $(CFLAGS) -fno-sanitize-recover=all -fPIC -fvisibility=hidden
+PIC_ASAN_OBJ = $(SRC:src/%.c=$(BUILD)/pic-asan/%.o) $(BUILD)/pic-asan/codec.o
+
+check-python: $(PY)/$(PY_LIB) $(PY_ASAN)/$(PY_LIB) $(BUILD)/count-decoders.so
+	CC="$(CC)" bash tests/check-python.sh $(PY) $(PY_ASAN) $(BUILD)/count-decoders.so
+
+$(PY)/$(PY_LIB): $(SHARED) $(PY_MODULES)
+	@mkdir -p $(@D)
+	cp $(PY_MODULES) $(@D)
+	cp $(SHARED) $@
+
+$(PY_ASAN)/$(PY_LIB): $(PIC_ASAN_OBJ) $(PY_MODULES)
+	@mkdir -p $(@D)
+	cp $(PY_MODULES) $(@D)
+	$(CC) -shared $(LDFLAGS) $(PIC_ASAN_OBJ) $(CODEC_LIBS) -o $@
+
+$(BUILD)/pic-asan/%.o: src/%.c $(HDR)
+	@mkdir -p $(@D)
+	$(CC) $(PIC_ASAN_CFLAGS) $(INC) -c $< -o $@
+
+$(BUILD)/count-decoders.so: tests/count-decoders.c
+	@mkdir -p $(@D)
+	$(CC) $(LIB_CFLAGS) -fPIC -shared $< -Wl,--no-as-needed $(CODEC_LIBS) -o $@
+
+CARRY = contrib/carry-on
+CARRY_H = $(BUILD)/carry-on/czim.h
+CARRY_SRC = $(CARRY)/czim_tinyzim.c tests/test_czim.c tests/sha256.c
+CARRY_DEPS = $(CARRY_SRC) $(CARRY_H) include/tinyzim.h tests/sha256.h
+CARRY_FLAGS = -pthread $(INC) -I$(BUILD)/carry-on -Itests \
+	-Wl,--wrap=ZSTD_createDStream,--wrap=lzma_stream_decoder
+
+check-carry-on: $(BUILD)/test_czim $(BUILD)/asan/test_czim
+	python3 tests/check-carry-on.py $(BUILD)/test_czim $(BUILD)/asan/test_czim
+
+$(CARRY_H): FORCE
+	python3 tests/check-carry-on.py --header $@
+
+FORCE:
+
+$(BUILD)/test_czim: $(CARRY_DEPS) $(LIB)
+	@mkdir -p $(@D)
+	$(CC) $(LIB_CFLAGS) $(CARRY_FLAGS) $(CARRY_SRC) $(LIB) $(CODEC_LIBS) -o $@
+
+$(BUILD)/asan/test_czim: $(CARRY_DEPS) $(ASAN_OBJ)
+	$(CC) $(CFLAGS) -fno-sanitize-recover=all $(CARRY_FLAGS) $(CARRY_SRC) \
+		$(ASAN_OBJ) $(LDFLAGS) $(CODEC_LIBS) -o $@
 
 # The rules of the library with nm: no exit, no abort, no print, no global
 # data.
