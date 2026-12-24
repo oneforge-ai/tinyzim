@@ -1,11 +1,11 @@
 # The checks
 
-`make check` is the main check. Each target below ends with exit code 0 when
-each of its tests passes.
+`make check` is the main check of the library and of the tool. Each target
+below ends with exit code 0 when each of its tests passes.
 
 | Target | What it tests | What it needs |
 |--------|---------------|---------------|
-| `make check` | each test on this page, but not `check-python`, `check-m32`, `check-large`, and the three `check-4g` targets | the test files |
+| `make check` | the library and the tool: `check-ref`, `check-lib`, `check-shared`, the two change tests, and each part of this page that names `make check` | the test files |
 | `make check-ref` | the reference reader (`make check` runs it) | the test files |
 | `make check-shared` | the shared library (`make check` runs it) | the test files |
 | `make check-lib` | the rules of the library with `nm` (`make check` runs them): no exit, no abort, no print, no global data | nothing |
@@ -14,6 +14,7 @@ each of its tests passes.
 | `make check-fuzz-articles` | the same for the listings of titles | the test files |
 | `make check-large` | the tool on a file of 364603062 bytes | the large file |
 | `make check-python` | the Python module in `python/` | the test files, `python3-venv`, and a network connection |
+| `make check-carry-on` | `contrib/carry-on/czim_tinyzim.c` ([its page](../contrib/carry-on/README.md)) | the test files, and `czim.h` of Carry-On |
 | `make check-4g` | positions above 4 GiB | a 32-bit C library |
 | `make check-4g-blobs` | blob offsets above 4 GiB | a 32-bit C library |
 | `make check-4g-window` | a new window of blob offsets above 4 GiB | a 32-bit C library |
@@ -21,27 +22,59 @@ each of its tests passes.
 The 64-bit test programs use the sanitizers for addresses and for undefined
 behavior. The `-m32` build does not use them.
 
+No target runs these scripts. Run them in the folder of this repository:
+
+| Script | What it tests | What it needs |
+|--------|---------------|---------------|
+| `tests/check-docs.py` | each relative link and each file name in the pages, and that `README.md` has a link to each page | nothing |
+| `tests/check-examples.sh` | the programs of `examples/` and the page [Read a ZIM file in C](read-a-zim-file-in-c.md): the programs and the outputs on the page, and a comparison with `ref/zimref.py` | the test files |
+| `tests/check-python-jsonl.sh` | the command `python -m tinyzim.jsonl` (`tests/test_python_jsonl.py`), and the example of [its page](zim-to-jsonl.md) | the test files |
+| `tests/check-python-more-calls.sh` | the calls of the Python module from `get_metadata_item` to `has_fulltext_index` (`tests/test_python_more_calls.py`), and the lists of calls in `python/README.md` | the test files |
+| `tests/compare_python_more_calls.py <folder>` | the same calls in `tinyzim` and in `libzim`, for each ZIM file of the folder | the two Python packages |
+| `tests/check-static.sh <folder>` | the three static programs, compared with the normal build ([its page](static-builds.md)) | Docker, the test files, and a network connection |
+| `tests/check-python-packages.sh <folder>` | the source package and the wheels that `scripts/build-python-packages.sh` makes | Docker, the test files, and a network connection |
+
+`tests/check-docs.py commands` prints the commands of `README.md`, so that you
+can run them in a new container.
+
 ## The packages
 
-On Ubuntu 24.04, the checks need the packages `gcc`, `make`, `binutils`,
-`python3`, `time` (for `/usr/bin/time`), `libzstd-dev`, and `liblzma-dev`.
-`scripts/get-data.sh` needs `curl`. A target that needs a 32-bit C library
-needs the package `gcc-multilib`.
+Run the command for your system as root. It installs what the build,
+`make check`, and `make check-python` need. `README.md` has the versions of the
+packages.
 
-The checks ran with these versions of the two libraries (Ubuntu 24.04,
-amd64):
+Debian 13 and Ubuntu 24.04:
+
+    apt-get update && apt-get install -y gcc make libzstd-dev liblzma-dev binutils curl python3 python3-venv time
+
+Fedora 45:
+
+    dnf install -y gcc make libzstd-devel xz-devel binutils curl python3 time diffutils libasan libubsan
+
+Alpine 3.25:
+
+    apk add gcc make musl-dev zstd-dev xz-dev bash binutils curl python3 time grep
+
+To build the library and the tool only, you need no more than `gcc`, `make`,
+and the two packages of libzstd and liblzma, and on Alpine also `musl-dev`.
+`make check` needs `curl` too, because it tests `scripts/get-data.sh`. On
+Ubuntu 24.04, a target that needs a 32-bit C library needs the package
+`gcc-multilib`.
+
+The runs with a date on this page used these versions of the two libraries
+(Ubuntu 24.04, amd64):
 
 - libzstd 1.5.5 (package `libzstd-dev 1.5.5+dfsg2-2build1.1`)
 - liblzma 5.4.5 (package `liblzma-dev 5.6.1+really5.4.5-1ubuntu0.4`; the
   package name says 5.6.1, but the code in it is 5.4.5)
 
-No check ran with an older version, so the lowest version that the code
-needs is not known.
+No check ran with a version that is older than these, so the lowest version
+that the code needs is not known.
 
 The system of these runs had no 32-bit libzstd and liblzma. So the `-m32`
 build has `src/codec_none.c` in place of `src/codec.c`, and a compressed
-cluster gives `TZ_ERR_UNSUPPORTED` there. No check tests a 32-bit build with
-the decoders.
+cluster gives `TZ_ERR_UNSUPPORTED` there. A 32-bit build with the decoders is
+the static ARM program: `tests/check-static.sh` tests it in QEMU, an emulator.
 
 ## The test files
 
@@ -136,6 +169,10 @@ refuses, a file whose name looks like a chunk, the three checks of
 (`docs/tool.md`), and the promises of the header for the handles
 (`tests/test_handles.c`). To run one case:
 `python3 tests/check-defects.py build/asan d2`.
+
+`tests/check-extract.py` tests `tinyzim extract` with the sanitizer build and
+with the normal build. [The page about `extract`](extract.md) tells what it
+does.
 
 ## Invalid and changed files
 
@@ -460,9 +497,9 @@ undefined behavior.
   `tests/invalid.txt`, cut files, and 180 files with random changes. A
   different process reads each file, with and without kept clusters. It must
   end with exit code 0 and with no text on stderr. A file with a defect that
-  `tinyzim info`, `ls`, or `cat` finds must give an exception. The module does
-  not compute the MD5, so it can read a file with a defect that only
-  `tinyzim check` finds.
+  `tinyzim info`, `ls`, or `cat` finds must give an exception. The module
+  computes the MD5 only in `check`, and this part does not call `check`. So
+  the module can read a file with a defect that only `tinyzim check` finds.
 - **examples** (`tests/test_python_examples.py`): the programs of
   `python/examples/` run, and they use only the names of `libzim.reader`.
 - **large-content** (`tests/test_python_large_content.py`): contents of
@@ -470,12 +507,20 @@ undefined behavior.
   SHA-256. Each archive is smaller than 256 KiB, because its Zstandard frame
   has only blocks that repeat one byte. This part runs only with the
   sanitizers. It needs approximately 10 GB of memory and one minute.
+- **default-memory** (`tests/test_python_default_memory.py`): a new process
+  reads the size of a content of 2147483658 bytes with the default limit of
+  the cluster cache. The peak memory of that process must be less than
+  256 MiB. A reader that copies the content into memory needs about 4 GiB.
 - **clusters** (`tests/test_python_clusters.py`): `tests/count-decoders.c`
   counts each start of a decoder of libzstd and liblzma. In the order of the
   paths, the count is not more than 2 times the number of clusters. In the
   iteration over an archive, it is not more than the number of clusters, also
   with a limit of 3 MiB.
 - **leaks** (`tests/check-python-leaks.sh`): LeakSanitizer gives no memory of
-  the C library after the module read 5 files.
+  the C library after the module read 5 files. As proof that the detector ran,
+  the part needs a report about memory of Python itself. Python 3.13 on Debian 13,
+  Python 3.15 on Fedora 45, and Python 3.14 on Alpine 3.25 give the detector
+  nothing to report. So this part fails there, and `make check-python` fails
+  too. On Ubuntu 24.04, with Python 3.12, all 13 parts pass.
 - **install** (`tests/check-python-install.sh`): `pip` installs the module
   into a new virtual environment, and the module reads a file there.

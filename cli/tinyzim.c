@@ -37,10 +37,19 @@
  * tool cannot read (also a check that finds a defect, an output that it
  * cannot write, and a <max> of find-article that is not a number of 1 or
  * more), with one line on stderr; 64 for a wrong use. */
+#define _FILE_OFFSET_BITS 64
+#define _POSIX_C_SOURCE 200809L
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
 
 #include "tinyzim.h"
 
@@ -59,9 +68,11 @@ static const char *const usage_text =
     "       tinyzim find-title <file> <prefix>\n"
     "       tinyzim find-article <file> <prefix> [<max>]\n"
     "       tinyzim check <file>\n"
+    "       tinyzim extract <file> <folder>\n"
     "A <path> or a <prefix> is \"<namespace>/<text>\" or \"<text>\".\n"
     "The <prefix> of find-article is a title in the namespace C.\n"
     "With <max> (1 or more), find-article prints at most <max> articles.\n"
+    "The <folder> of extract must be empty, or it must not exist.\n"
     "Exit codes: 0 result, 1 not found, 2 cannot read the file, 64 wrong use.\n";
 
 static int fail(const char *file, const char *what, tz_error err)
@@ -70,7 +81,7 @@ static int fail(const char *file, const char *what, tz_error err)
     return EXIT_UNREADABLE;
 }
 
-static void put_escaped(const char *s, size_t n)
+static void put_escaped_to(FILE *out, const char *s, size_t n)
 {
     size_t i;
 
@@ -78,10 +89,15 @@ static void put_escaped(const char *s, size_t n)
         unsigned char c = (unsigned char)s[i];
 
         if (c < 0x20 || c == 0x7f || c == '\\')
-            printf("\\x%02x", (unsigned)c);
+            fprintf(out, "\\x%02x", (unsigned)c);
         else
-            putchar(c);
+            putc(c, out);
     }
+}
+
+static void put_escaped(const char *s, size_t n)
+{
+    put_escaped_to(stdout, s, n);
 }
 
 static void put_hex(const uint8_t *b, size_t n)
@@ -909,6 +925,702 @@ static int parse_max(const char *s, uint64_t *max)
     return 0;
 }
 
+#define RESERVED_PREFIX "_tinyzim_"
+#define NAMES_LIST RESERVED_PREFIX "names.tsv"
+#define REDIRECTS_LIST RESERVED_PREFIX "redirects.tsv"
+#define OLD_USER_NAMESPACES "-AIJ"
+#define PART_MAX 255u
+#define FOLDERS_MAX 1024u
+#define EXTENSION_MAX 16u
+#define NAMESPACE_FOLDER_LENGTH 2u
+#define COPY_LENGTH 65536u
+
+typedef struct file_name {
+    char path[NAMESPACE_FOLDER_LENGTH + FOLDERS_MAX + 1 + PART_MAX + 1];
+    size_t folders_length;
+    int changed;
+} file_name;
+
+typedef struct ancestor {
+    uint32_t index;
+    size_t path_length;
+} ancestor;
+
+typedef struct ancestor_stack {
+    ancestor *items;
+    size_t count;
+    size_t capacity;
+} ancestor_stack;
+
+typedef struct extraction {
+    const tz_archive *archive;
+    const char *file;
+    const char *folder;
+    unsigned char *is_also_folder;
+    blob_ref *refs;
+    uint32_t file_count;
+    uint32_t changed_count;
+    uint32_t redirect_count;
+    int root;
+    int open_folder;
+    char open_folder_path[NAMESPACE_FOLDER_LENGTH + FOLDERS_MAX + 1];
+    size_t open_folder_length;
+    unsigned char buffer[COPY_LENGTH];
+} extraction;
+
+static int is_user_file(const tz_archive *a, const tz_entry_info *e)
+{
+    if (e->kind != TZ_ENTRY_CONTENT || e->ns == '\0')
+        return 0;
+    if (default_ns(a) == 'C')
+        return e->ns == 'C';
+    return strchr(OLD_USER_NAMESPACES, e->ns) != NULL;
+}
+
+static int is_usable_part(const char *part, size_t length)
+{
+    size_t reserved = strlen(RESERVED_PREFIX);
+
+    if (length == 0 || length > PART_MAX)
+        return 0;
+    if (length == 1 && part[0] == '.')
+        return 0;
+    if (length == 2 && part[0] == '.' && part[1] == '.')
+        return 0;
+    return length < reserved || memcmp(part, RESERVED_PREFIX, reserved) != 0;
+}
+
+static size_t extension_length(const char *part, size_t length)
+{
+    size_t n;
+
+    for (n = 1; n <= EXTENSION_MAX && n < length; n++)
+        if (part[length - n] == '.')
+            return n;
+    return 0;
+}
+
+static int continues_utf8_character(char c)
+{
+    return ((unsigned char)c & 0xc0) == 0x80;
+}
+
+static void set_numbered_part(char *out, uint32_t index, const char *part,
+                              size_t length)
+{
+    size_t start = (size_t)snprintf(out, PART_MAX + 1,
+                                    RESERVED_PREFIX "%" PRIu32 "_", index);
+    size_t stem = length, extension = 0;
+
+    if (length > PART_MAX - start) {
+        extension = extension_length(part, length);
+        stem = PART_MAX - start - extension;
+        while (stem > 0 && continues_utf8_character(part[stem]))
+            stem--;
+    }
+    memcpy(out + start, part, stem);
+    memcpy(out + start + stem, part + length - extension, extension);
+    out[start + stem + extension] = '\0';
+}
+
+static void set_file_name(file_name *name, const tz_archive *a,
+                          const tz_entry_info *e, int is_also_folder)
+{
+    const char *part = e->path, *end = e->path + e->path_len, *slash;
+    char *out = name->path;
+    size_t kept;
+
+    while ((slash = memchr(part, '/', (size_t)(end - part))) != NULL
+           && (size_t)(slash - e->path) <= FOLDERS_MAX
+           && is_usable_part(part, (size_t)(slash - part)))
+        part = slash + 1;
+    if (default_ns(a) != 'C') {
+        *out++ = e->ns;
+        *out++ = '/';
+    }
+    kept = (size_t)(part - e->path);
+    memcpy(out, e->path, kept);
+    out += kept;
+    name->folders_length = (size_t)(out - name->path);
+    name->changed = is_also_folder || slash != NULL
+                    || !is_usable_part(part, (size_t)(end - part));
+    if (!name->changed) {
+        memcpy(out, part, (size_t)(end - part));
+        out[end - part] = '\0';
+        return;
+    }
+    while (slash != NULL) {
+        part = slash + 1;
+        slash = memchr(part, '/', (size_t)(end - part));
+    }
+    set_numbered_part(out, e->index, part, (size_t)(end - part));
+}
+
+static int has_bit(const unsigned char *bits, uint32_t i)
+{
+    return (bits[i / 8] >> (i % 8)) & 1;
+}
+
+static void set_bit(unsigned char *bits, uint32_t i)
+{
+    bits[i / 8] |= (unsigned char)(1u << (i % 8));
+}
+
+static tz_error read_file_name(const extraction *x, uint32_t index,
+                               file_name *name)
+{
+    tz_entry_info e;
+    tz_error err = tz_entry(x->archive, index, &e);
+
+    if (err != TZ_OK)
+        return err;
+    set_file_name(name, x->archive, &e, has_bit(x->is_also_folder, index));
+    tz_entry_free(&e);
+    return TZ_OK;
+}
+
+static int push_ancestor(ancestor_stack *stack, const tz_entry_info *e)
+{
+    if (stack->count == stack->capacity) {
+        size_t capacity = stack->capacity * 2 + 16;
+        ancestor *items = realloc(stack->items, capacity * sizeof(*items));
+
+        if (items == NULL)
+            return -1;
+        stack->items = items;
+        stack->capacity = capacity;
+    }
+    stack->items[stack->count].index = e->index;
+    stack->items[stack->count].path_length = e->path_len;
+    stack->count++;
+    return 0;
+}
+
+static void keep_ancestors_of(ancestor_stack *stack, const key *last,
+                              const tz_entry_info *e)
+{
+    size_t shared = 0, limit = 0;
+
+    if (last->len == 0 || last->bytes[0] != e->ns) {
+        stack->count = 0;
+        return;
+    }
+    limit = last->len - 1 < e->path_len ? last->len - 1 : e->path_len;
+    while (shared < limit && last->bytes[1 + shared] == e->path[shared])
+        shared++;
+    while (stack->count > 0
+           && stack->items[stack->count - 1].path_length > shared)
+        stack->count--;
+}
+
+static int cannot_read_entry(const char *file, uint32_t index, tz_error err)
+{
+    fprintf(stderr, "tinyzim: %s: the entry %" PRIu32 ": %s\n", file, index,
+            tz_strerror(err));
+    return EXIT_UNREADABLE;
+}
+
+static int plan_entry(extraction *x, ancestor_stack *stack, key *last,
+                      const tz_entry_info *e)
+{
+    size_t k;
+
+    if (last->len > 0 && compare_key(e->ns, e->path, e->path_len, last) <= 0) {
+        fprintf(stderr, "tinyzim: %s: the path pointer list is not in order "
+                "at the entry %" PRIu32 "\n", x->file, e->index);
+        return EXIT_UNREADABLE;
+    }
+    keep_ancestors_of(stack, last, e);
+    if (set_key(last, e->ns, e->path, e->path_len) != 0)
+        return fail(x->file, "extract", TZ_ERR_NOMEM);
+    if (!is_user_file(x->archive, e))
+        return EXIT_RESULT;
+    for (k = 0; k < stack->count; k++)
+        if (e->path[stack->items[k].path_length] == '/')
+            set_bit(x->is_also_folder, stack->items[k].index);
+    if (push_ancestor(stack, e) != 0)
+        return fail(x->file, "extract", TZ_ERR_NOMEM);
+    x->refs[x->file_count].cluster = e->cluster_number;
+    x->refs[x->file_count].blob = e->blob_number;
+    x->refs[x->file_count].index = e->index;
+    x->file_count++;
+    return EXIT_RESULT;
+}
+
+static int plan_files(extraction *x)
+{
+    uint32_t i, n = tz_entry_count(x->archive);
+    ancestor_stack stack = {NULL, 0, 0};
+    key last = {NULL, 0, 0};
+    int code = EXIT_RESULT;
+
+    for (i = 0; i < n && code == EXIT_RESULT; i++) {
+        tz_entry_info e;
+        tz_error err = tz_entry(x->archive, i, &e);
+
+        if (err != TZ_OK) {
+            code = cannot_read_entry(x->file, i, err);
+            break;
+        }
+        if (e.kind != TZ_ENTRY_DEPRECATED)
+            code = plan_entry(x, &stack, &last, &e);
+        tz_entry_free(&e);
+    }
+    free(stack.items);
+    free(last.bytes);
+    return code;
+}
+
+static int cannot_use_folder(const char *folder, const char *reason)
+{
+    fprintf(stderr, "tinyzim: cannot use the folder %s: %s\n", folder,
+            reason);
+    return EXIT_UNREADABLE;
+}
+
+static int check_folder_is_empty(const extraction *x)
+{
+    int fd = openat(x->root, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    DIR *entries = fd < 0 ? NULL : fdopendir(fd);
+    const struct dirent *entry;
+    int code = EXIT_RESULT;
+
+    if (entries == NULL) {
+        code = cannot_use_folder(x->folder, strerror(errno));
+        if (fd >= 0)
+            close(fd);
+        return code;
+    }
+    errno = 0;
+    do
+        entry = readdir(entries);
+    while (entry != NULL && (strcmp(entry->d_name, ".") == 0
+                             || strcmp(entry->d_name, "..") == 0));
+    if (entry != NULL)
+        code = cannot_use_folder(x->folder, "it is not empty");
+    else if (errno != 0)
+        code = cannot_use_folder(x->folder, strerror(errno));
+    closedir(entries);
+    return code;
+}
+
+static int open_root(extraction *x)
+{
+    if (mkdir(x->folder, 0777) != 0 && errno != EEXIST)
+        return cannot_use_folder(x->folder, strerror(errno));
+    x->root = open(x->folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (x->root < 0)
+        return cannot_use_folder(x->folder, strerror(errno));
+    return check_folder_is_empty(x);
+}
+
+static int cannot_write(const extraction *x, const char *path)
+{
+    const char *reason = strerror(errno);
+
+    fprintf(stderr, "tinyzim: cannot write %s/", x->folder);
+    put_escaped_to(stderr, path, strlen(path));
+    fprintf(stderr, ": %s\n", reason);
+    return EXIT_UNREADABLE;
+}
+
+static int create_in(int folder, const char *name)
+{
+    return openat(folder, name,
+                  O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666);
+}
+
+static int open_or_make_folder(int parent, const char *name)
+{
+    if (mkdirat(parent, name, 0777) != 0 && errno != EEXIST)
+        return -1;
+    return openat(parent, name,
+                  O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+}
+
+static void close_keeping_errno(int fd)
+{
+    int saved = errno;
+
+    close(fd);
+    errno = saved;
+}
+
+static int walk_folders(int root, const char *path, size_t length)
+{
+    char part[PART_MAX + 1];
+    const char *end = path + length;
+    int fd = root;
+
+    while (path < end) {
+        size_t n = strcspn(path, "/");
+        int next;
+
+        memcpy(part, path, n);
+        part[n] = '\0';
+        next = open_or_make_folder(fd, part);
+        if (fd != root)
+            close_keeping_errno(fd);
+        if (next < 0)
+            return -1;
+        fd = next;
+        path += n + 1;
+    }
+    return fd;
+}
+
+static void leave_open_folder(extraction *x)
+{
+    if (x->open_folder >= 0 && x->open_folder != x->root)
+        close(x->open_folder);
+    x->open_folder = -1;
+}
+
+static int enter_folder_of(extraction *x, const file_name *name)
+{
+    size_t length = name->folders_length;
+
+    if (x->open_folder >= 0 && x->open_folder_length == length
+        && memcmp(x->open_folder_path, name->path, length) == 0)
+        return x->open_folder;
+    leave_open_folder(x);
+    x->open_folder = walk_folders(x->root, name->path, length);
+    memcpy(x->open_folder_path, name->path, length);
+    x->open_folder_length = length;
+    return x->open_folder;
+}
+
+static int create_file(extraction *x, const file_name *name)
+{
+    int folder = enter_folder_of(x, name);
+
+    return folder < 0 ? -1 : create_in(folder,
+                                       name->path + name->folders_length);
+}
+
+static int write_all(int fd, const unsigned char *data, size_t length)
+{
+    while (length > 0) {
+        ssize_t n = write(fd, data, length);
+
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0)
+            return -1;
+        data += n;
+        length -= (size_t)n;
+    }
+    return 0;
+}
+
+static int copy_all(extraction *x, int from, int to)
+{
+    off_t at = 0;
+
+    for (;;) {
+        ssize_t n = pread(from, x->buffer, sizeof(x->buffer), at);
+
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            return (int)n;
+        if (write_all(to, x->buffer, (size_t)n) != 0)
+            return -1;
+        at += n;
+    }
+}
+
+static int copy_to_entry(extraction *x, int from, uint32_t index)
+{
+    file_name name;
+    int to, result;
+    tz_error err = read_file_name(x, index, &name);
+
+    if (err != TZ_OK)
+        return cannot_read_entry(x->file, index, err);
+    to = create_file(x, &name);
+    if (to < 0)
+        return cannot_write(x, name.path);
+    result = copy_all(x, from, to);
+    if (result != 0)
+        close_keeping_errno(to);
+    else
+        result = close(to);
+    return result != 0 ? cannot_write(x, name.path) : EXIT_RESULT;
+}
+
+static int write_rest_of_blob(extraction *x, tz_cluster_reader *reader, int fd,
+                              const file_name *name, tz_blob_part part,
+                              tz_error *err)
+{
+    for (;;) {
+        if (write_all(fd, x->buffer, part.length) != 0)
+            return cannot_write(x, name->path);
+        if (part.offset + part.length == part.blob_size)
+            return EXIT_RESULT;
+        *err = tz_cluster_next(reader, x->buffer, sizeof(x->buffer), &part);
+        if (*err != TZ_OK)
+            return EXIT_RESULT;
+    }
+}
+
+static int write_blob(extraction *x, tz_cluster_reader *reader,
+                      const blob_ref *refs, uint32_t count,
+                      const tz_blob_part *first, tz_error *err)
+{
+    file_name name;
+    uint32_t j;
+    int fd, code;
+
+    *err = read_file_name(x, refs[0].index, &name);
+    if (*err != TZ_OK)
+        return EXIT_RESULT;
+    fd = create_file(x, &name);
+    if (fd < 0)
+        return cannot_write(x, name.path);
+    code = write_rest_of_blob(x, reader, fd, &name, *first, err);
+    for (j = 1; j < count && code == EXIT_RESULT && *err == TZ_OK; j++)
+        code = copy_to_entry(x, fd, refs[j].index);
+    if (close(fd) != 0 && code == EXIT_RESULT)
+        code = cannot_write(x, name.path);
+    return code;
+}
+
+static uint32_t count_same_blob(const blob_ref *refs, uint32_t count)
+{
+    uint32_t n = 1;
+
+    while (n < count && refs[n].blob == refs[0].blob)
+        n++;
+    return n;
+}
+
+static int write_cluster(extraction *x, const blob_ref *refs, uint32_t count)
+{
+    tz_cluster_reader *reader;
+    tz_blob_part part = {0, 0, 0, 0, 0};
+    uint32_t j = 0;
+    int code = EXIT_RESULT;
+    tz_error err = tz_cluster_open(x->archive, refs[0].cluster, &reader);
+
+    while (err == TZ_OK && code == EXIT_RESULT) {
+        err = tz_cluster_next(reader, x->buffer, sizeof(x->buffer), &part);
+        if (err != TZ_OK || part.end)
+            break;
+        if (j < count && part.blob == refs[j].blob) {
+            uint32_t same = count_same_blob(refs + j, count - j);
+
+            code = write_blob(x, reader, refs + j, same, &part, &err);
+            if (err == TZ_OK)
+                j += same;
+        }
+    }
+    tz_cluster_close(reader);
+    if (code != EXIT_RESULT)
+        return code;
+    if (err == TZ_OK && j < count)
+        err = TZ_ERR_FORMAT;
+    if (err != TZ_OK) {
+        fprintf(stderr, "tinyzim: %s: the cluster %" PRIu32 ": %s\n", x->file,
+                refs[0].cluster, tz_strerror(err));
+        return EXIT_UNREADABLE;
+    }
+    return EXIT_RESULT;
+}
+
+static int write_files(extraction *x)
+{
+    uint32_t start = 0;
+    int code = EXIT_RESULT;
+
+    if (x->file_count > 0)
+        qsort(x->refs, x->file_count, sizeof(*x->refs), compare_ref);
+    while (start < x->file_count && code == EXIT_RESULT) {
+        uint32_t end = start + 1;
+
+        while (end < x->file_count
+               && x->refs[end].cluster == x->refs[start].cluster)
+            end++;
+        code = write_cluster(x, x->refs + start, end - start);
+        start = end;
+    }
+    return code;
+}
+
+static void put_original_name(FILE *out, const tz_entry_info *e)
+{
+    put_escaped_to(out, &e->ns, 1);
+    putc('\t', out);
+    put_escaped_to(out, e->path, e->path_len);
+    putc('\t', out);
+}
+
+static void put_name_line(extraction *x, FILE *out, const tz_entry_info *e)
+{
+    file_name name;
+
+    set_file_name(&name, x->archive, e, has_bit(x->is_also_folder, e->index));
+    if (!name.changed)
+        return;
+    x->changed_count++;
+    put_original_name(out, e);
+    put_escaped_to(out, name.path, strlen(name.path));
+    putc('\n', out);
+}
+
+static tz_error put_file_of_redirect(const extraction *x, FILE *out,
+                                     const tz_entry_info *redirect)
+{
+    uint32_t index = redirect->redirect_index;
+    int steps;
+
+    for (steps = 0; steps < REDIRECT_STEPS_MAX; steps++) {
+        file_name name;
+        tz_entry_info e;
+        tz_error err = tz_entry(x->archive, index, &e);
+
+        if (err != TZ_OK)
+            return err;
+        if (steps == 0)
+            put_original_name(out, &e);
+        if (is_user_file(x->archive, &e)) {
+            set_file_name(&name, x->archive, &e,
+                          has_bit(x->is_also_folder, index));
+            put_escaped_to(out, name.path, strlen(name.path));
+        }
+        tz_entry_free(&e);
+        if (e.kind != TZ_ENTRY_REDIRECT)
+            break;
+        index = e.redirect_index;
+    }
+    return TZ_OK;
+}
+
+static tz_error put_redirect_line(extraction *x, FILE *out,
+                                  const tz_entry_info *e)
+{
+    tz_error err;
+
+    x->redirect_count++;
+    put_original_name(out, e);
+    err = put_file_of_redirect(x, out, e);
+    putc('\n', out);
+    return err;
+}
+
+static FILE *create_list(const extraction *x, const char *name)
+{
+    int fd = create_in(x->root, name);
+    FILE *list = fd < 0 ? NULL : fdopen(fd, "w");
+
+    if (list == NULL && fd >= 0)
+        close_keeping_errno(fd);
+    return list;
+}
+
+static int close_list(const extraction *x, FILE *list, const char *name)
+{
+    int failed = ferror(list);
+
+    if (fclose(list) != 0 || failed)
+        return cannot_write(x, name);
+    return EXIT_RESULT;
+}
+
+static int put_lists(extraction *x, FILE *names, FILE *redirects)
+{
+    uint32_t i, n = tz_entry_count(x->archive);
+
+    for (i = 0; i < n; i++) {
+        tz_entry_info e;
+        tz_error err = tz_entry(x->archive, i, &e);
+
+        if (err == TZ_OK && is_user_file(x->archive, &e))
+            put_name_line(x, names, &e);
+        if (err == TZ_OK && e.kind == TZ_ENTRY_REDIRECT)
+            err = put_redirect_line(x, redirects, &e);
+        tz_entry_free(&e);
+        if (err != TZ_OK)
+            return cannot_read_entry(x->file, i, err);
+    }
+    return EXIT_RESULT;
+}
+
+static int write_lists(extraction *x)
+{
+    FILE *names, *redirects;
+    int code;
+
+    names = create_list(x, NAMES_LIST);
+    if (names == NULL)
+        return cannot_write(x, NAMES_LIST);
+    redirects = create_list(x, REDIRECTS_LIST);
+    if (redirects == NULL) {
+        code = cannot_write(x, REDIRECTS_LIST);
+        fclose(names);
+        return code;
+    }
+    code = put_lists(x, names, redirects);
+    if (code != EXIT_RESULT) {
+        fclose(names);
+        fclose(redirects);
+        return code;
+    }
+    code = close_list(x, names, NAMES_LIST);
+    if (code != EXIT_RESULT) {
+        fclose(redirects);
+        return code;
+    }
+    return close_list(x, redirects, REDIRECTS_LIST);
+}
+
+static int extract_all(extraction *x)
+{
+    int code = plan_files(x);
+
+    if (code == EXIT_RESULT)
+        code = open_root(x);
+    if (code == EXIT_RESULT)
+        code = write_lists(x);
+    if (code == EXIT_RESULT)
+        code = write_files(x);
+    if (code == EXIT_RESULT)
+        printf("files %" PRIu32 "\nchanged names %" PRIu32
+               "\nredirects %" PRIu32 "\n", x->file_count, x->changed_count,
+               x->redirect_count);
+    return code;
+}
+
+static int cmd_extract(tz_archive *a, const char *file, const char *folder)
+{
+    uint32_t n = tz_entry_count(a);
+    extraction *x;
+    int code;
+
+    if ((uint64_t)n + 1 > (uint64_t)(SIZE_MAX / sizeof(blob_ref)))
+        return fail(file, "extract", TZ_ERR_NOMEM);
+    x = calloc(1, sizeof(*x));
+    if (x == NULL)
+        return fail(file, "extract", TZ_ERR_NOMEM);
+    x->archive = a;
+    x->file = file;
+    x->folder = folder;
+    x->root = -1;
+    x->open_folder = -1;
+    x->is_also_folder = calloc((size_t)n / 8 + 1, 1);
+    x->refs = malloc(((size_t)n + 1) * sizeof(*x->refs));
+    if (x->is_also_folder == NULL || x->refs == NULL)
+        code = fail(file, "extract", TZ_ERR_NOMEM);
+    else
+        code = extract_all(x);
+    leave_open_folder(x);
+    if (x->root >= 0)
+        close(x->root);
+    free(x->is_also_folder);
+    free(x->refs);
+    free(x);
+    return code;
+}
 
 /* ---------------------------------------------------------------- main */
 
@@ -920,7 +1632,7 @@ typedef struct command {
 
 static const command commands[] = {
     {"info", 0, 0}, {"ls", 0, 0}, {"cat", 1, 0}, {"find-title", 1, 0},
-    {"find-article", 1, 1}, {"check", 0, 0},
+    {"find-article", 1, 1}, {"check", 0, 0}, {"extract", 1, 0},
 };
 
 int main(int argc, char **argv)
@@ -966,6 +1678,8 @@ int main(int argc, char **argv)
         code = cmd_find_articles(a, argv[2], argv[3], max);
     else if (strcmp(cmd->name, "find-article") == 0)
         code = cmd_find_article(a, argv[2], argv[3]);
+    else if (strcmp(cmd->name, "extract") == 0)
+        code = cmd_extract(a, argv[2], argv[3]);
     else
         code = cmd_check(a, argv[2]);
     tz_close(a);

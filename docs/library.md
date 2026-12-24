@@ -162,3 +162,4 @@ lines `NEEDED`, on Ubuntu 24.04, amd64): `libzstd.so.1`, `liblzma.so.5`, and
 liblzma, or link it into the library (this repository does not do it).
 
 `docs/checks.md` tells how the checks test each part of the library.
+[Read a ZIM file in C](read-a-zim-file-in-c.md) has three programs to copy.

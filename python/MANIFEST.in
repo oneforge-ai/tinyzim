@@ -1,0 +1,2 @@
+graft examples
+global-exclude *.py[cod]

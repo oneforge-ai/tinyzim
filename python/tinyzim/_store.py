@@ -1,6 +1,6 @@
 import os
 from bisect import bisect_left, bisect_right
-from ctypes import byref, c_char_p, c_size_t, c_uint32, c_uint64, c_void_p
+from ctypes import byref, c_char_p, c_size_t, c_uint8, c_uint32, c_uint64, c_void_p
 from ctypes import create_string_buffer
 from itertools import count
 from threading import RLock
@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 from tinyzim._cache import clusters as cluster_cache
 from tinyzim._errors import ZimError, check
+from tinyzim._files import files_of_archive, read_before_end
 from tinyzim._native import (
     ERR_BUFFER,
     ERR_NOT_FOUND,
@@ -21,6 +22,8 @@ from tinyzim._native import (
 
 PART_SIZE = 256 * 1024
 MEMORY_PER_BLOB = 64
+HEADER_SIZE = 80
+CHECKSUM_SIZE = 16
 
 _archive_numbers = count()
 
@@ -63,13 +66,17 @@ class Store:
         self._number = next(_archive_numbers)
         self._too_large = {}
         handle = c_void_p()
-        check(library.tz_open(existing_file(name), byref(handle)), os.fsdecode(name))
+        file = existing_file(name)
+        check(library.tz_open(file, byref(handle)), os.fsdecode(name))
         self._handle = handle
         header = library.tz_header(handle).contents
         self.version = (header.major_version, header.minor_version)
         self.uuid = bytes(header.uuid)
         self.entry_count = header.entry_count
         self.main_page = header.main_page
+        self.files = files_of_archive(file)
+        self.size = library.tz_archive_size(handle)
+        self.checksum = self._stored_checksum(header.checksum_pos)
 
     def __del__(self, close=library.tz_close, forget=cluster_cache.forget_archive):
         handle, self._handle = self._handle, None
@@ -109,6 +116,37 @@ class Store:
         check(code, "the search of a path")
         found = self.dirent(index.value)
         return None if found.is_deprecated else found
+
+    def find_title(self, namespace, title):
+        return self._first_with_title(title, library.tz_find_title_prefix, namespace)
+
+    def find_article_title(self, title):
+        return self._first_with_title(title, library.tz_find_article_prefix)
+
+    def _first_with_title(self, title, search, *namespace):
+        index = c_uint32()
+        with self._lock:
+            code = search(self._handle, *namespace, title, byref(index))
+        if code == ERR_NOT_FOUND:
+            return None
+        check(code, "the search of a title")
+        found = self.dirent(index.value)
+        return None if found.is_deprecated or found.title != title else found
+
+    def has_correct_checksum(self):
+        if not self.checksum:
+            return False
+        stored = (c_uint8 * CHECKSUM_SIZE)()
+        computed = (c_uint8 * CHECKSUM_SIZE)()
+        with self._lock:
+            check(library.tz_checksum(self._handle, stored, computed), "the checksum")
+        return bytes(stored) == bytes(computed)
+
+    def _stored_checksum(self, position):
+        distance = self.size - position
+        if position < HEADER_SIZE or distance < CHECKSUM_SIZE:
+            return b""
+        return read_before_end(self.files, distance, CHECKSUM_SIZE)
 
     def namespace_range(self, namespace):
         indexes = range(self.entry_count)

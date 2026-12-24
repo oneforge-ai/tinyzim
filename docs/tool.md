@@ -7,6 +7,7 @@
     build/tinyzim find-title <file> <prefix>
     build/tinyzim find-article <file> <prefix> [<max>]
     build/tinyzim check <file>            # a full scan of the archive
+    build/tinyzim extract <file> <folder> # each file of the archive, into a folder
 
 The tool is `cli/tinyzim.c`. It uses only the public header
 `include/tinyzim.h`.
@@ -56,6 +57,10 @@ The tool is `cli/tinyzim.c`. It uses only the public header
   `entryCount`, in the namespace `C`, and in the order of `<title>`. These
   checks print no line.
 
+- `extract`: writes each file of the user into `<folder>`, which must be empty
+  or absent. [Its page](extract.md) tells about the names of the files, the
+  redirects, and the limits.
+
 ## The lists of titles
 
 The lists of titles hold different entries:
@@ -88,7 +93,7 @@ or more, and `A` for a different archive.
 |------|---------|
 | 0 | a result |
 | 1 | not found: no entry has the path, or no title starts with the prefix |
-| 2 | a file that the tool cannot read: also a defect that `check` finds, an archive with no title pointer list for `find-title`, an archive with no listing `X/listing/titleOrdered/v1` for `find-article`, a `<max>` of `find-article` that is not a number of 1 or more, and an output that it cannot write. One line on stderr. |
+| 2 | a file that the tool cannot read: also a defect that `check` finds, an archive with no title pointer list for `find-title`, an archive with no listing `X/listing/titleOrdered/v1` for `find-article`, a `<max>` of `find-article` that is not a number of 1 or more, a `<folder>` that `extract` cannot use, and an output that it cannot write. One line on stderr. |
 | 64 | a wrong use: no command, an unknown command, or a wrong number of arguments |
 
 ## The limits

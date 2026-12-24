@@ -32,7 +32,17 @@ of tinyzim, with the test files in `$TINYZIM_DATA`:
     cc -std=c11 -O2 -pthread -Iinclude -I"$TINYZIM_DATA/shim" \
         -c contrib/carry-on/czim_tinyzim.c -o build/czim_tinyzim.o
 
-In the tree of Carry-On, give the folder of its own `czim.h` to `-I`.
+In the tree of Carry-On, `build.rs` of `carryon-adapter-kiwix` compiles
+`shim/czim.cpp` and links `libzim`. To use this file there:
+
+1. Copy `czim_tinyzim.c` to `shim/`.
+2. Copy `include/tinyzim.h`, `src/internal.h`, the C files of `src/` (not
+   `codec_none.c`), and `LICENSE` of tinyzim to `shim/tinyzim/`.
+3. In `build.rs`, compile these C files as C11 with `shim/` and
+   `shim/tinyzim/include/` as include folders, in place of `czim.cpp`.
+4. In `build.rs`, link `zstd` and `lzma`, in place of `zim`.
+
+No Rust file of the adapter changes.
 
 Link a program with `build/czim_tinyzim.o libtinyzim.a -lzstd -llzma
 -pthread`. It does not need `libzim` or a C++ runtime.
@@ -69,12 +79,23 @@ UndefinedBehaviorSanitizer.
 
 ## What can differ from `libzim`
 
-We did not build or run `libzim`, so we did not compare the two. These are
-the limits of this file:
+We did not compare this file with `czim.cpp` and `libzim`. These are the
+limits of this file:
 
-- **No title.** From the source of `czim.cpp`, we infer that it returns -1
-  for an archive with no title. Then `info()` of the Rust code gives no title
-  with `czim.cpp`, and an empty title with this file.
+- **No title.** This file returns 0, as `czim.h` says. With it, `info()` of
+  the Rust code gives `Some("")`. From the source of `czim.cpp`, we infer
+  that it returns -1, and that `info()` then gives `None`. In Carry-On, only
+  the example `zim_probe` reads this title, and it prints an empty title for
+  the two values.
+- **Path in the other form.** A comment in `czim.cpp` says that `libzim`
+  accepts the paths of the two namespace schemes. This file accepts only the
+  form of the archive: `index.html` in a new archive, and `A/index.html` in
+  an older one.
+- **Partial archives.** `czim_open` and `czim_open_noxapian` count the
+  entries of the namespace `C`, and a path search reads other entries than
+  `libzim` reads. So this file needs all the entries (the path pointer list
+  and the directory entries) of a partial archive. See "The tests with
+  Carry-On".
 - **Direct access.** `czim_item_direct_access` always gives 0 ("not
   available"), as the header permits, or -1 for a NULL argument.
 - **`czim_open_noxapian`** is the same as `czim_open`: tinyzim has no
@@ -103,14 +124,39 @@ the limits of this file:
   compression, with XZ, and with Zstandard. It does not read zlib or bzip2
   clusters, or the `*.zim.embedded.multi` test files.
 
+## The tests with Carry-On
+
+We built `carryon-adapter-kiwix` at the commit above with this file, with the
+steps of "Build", on Linux x86-64 with Rust 1.100.1. The programs link
+`libzstd` and `liblzma`, and no `libzim` and no C++ runtime. We ran the 17
+tests of the adapter with `CARRYON_KIWIX_TEST_ZIM` and
+`CARRYON_KIWIX_TEST_ZIM_ALT` set to two copies of one sample file:
+
+| Sample file | Result |
+|---|---|
+| `nons/wikipedia_en_climate_change_mini_2024-06.zim`, the default file of the tests | 17 passed |
+| `noTitleListingV0/wikipedia_en_climate_change_mini_2024-06.zim` | 17 passed |
+| `withns/small.zim` | 16 passed, 1 failed |
+| `withns/wikibooks_be_all_nopic_2017-02.zim` | 16 passed, 1 failed |
+
+The test that failed is
+`authority_transfers_across_machines_when_the_local_zim_path_differs`. It
+opens the path `index`, and these two older archives have no entry with this
+path.
+
+We also ran the example `kiwix_materialize` on one machine, with the first two
+sample files. It downloads a part of an archive and reads one article. The
+article was correct with each of its three plans. But with its default plan,
+`sparse`, this file could not open the partial archive. The example then used
+its fallback and downloaded all the entries: 28.2 % and 27.5 % of the file.
+With `--dense-blob`, it needed no fallback, and it downloaded 17.9 % and
+18.1 %.
+
 ## What we did not test
 
-- The Rust code of Carry-On: we did not build it, and we did not run its
-  tests with this file.
-- The Carry-On build script (`build.rs`). It compiles `czim.cpp` and links
-  `libzim`. It must compile `czim_tinyzim.c` and the C files of tinyzim in
-  `src/` (not `codec_none.c`) instead, and link `libzstd` and `liblzma`.
+- The same tests with `czim.cpp` and `libzim`.
+- The other crates of Carry-On with this file, for example `carryon-ffi` with
+  its feature `kiwix`.
 - macOS, iOS, Android, Windows, a 32-bit build, and a big-endian system. The
   tests ran on Linux x86-64 only. Windows has no POSIX threads by default.
-- A partially downloaded (sparse) archive.
 - Large archives. The largest sample file has 9 MB.

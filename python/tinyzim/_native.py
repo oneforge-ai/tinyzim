@@ -76,10 +76,17 @@ SIGNATURES = {
     "tz_open": (c_int, [c_char_p, POINTER(c_void_p)]),
     "tz_close": (None, [c_void_p]),
     "tz_header": (POINTER(HeaderFields), [c_void_p]),
+    "tz_archive_size": (c_uint64, [c_void_p]),
     "tz_mime": (c_int, [c_void_p, c_uint32, POINTER(c_char_p)]),
     "tz_entry": (c_int, [c_void_p, c_uint32, POINTER(EntryInfo)]),
     "tz_entry_free": (None, [POINTER(EntryInfo)]),
     "tz_find_path": (c_int, [c_void_p, c_char, c_char_p, POINTER(c_uint32)]),
+    "tz_find_title_prefix": (
+        c_int,
+        [c_void_p, c_char, c_char_p, POINTER(c_uint32)],
+    ),
+    "tz_find_article_prefix": (c_int, [c_void_p, c_char_p, POINTER(c_uint32)]),
+    "tz_checksum": (c_int, [c_void_p, POINTER(c_uint8), POINTER(c_uint8)]),
     "tz_content": (
         c_int,
         [c_void_p, c_uint32, c_void_p, c_size_t, POINTER(c_uint64)],

@@ -1,8 +1,12 @@
+import os
+import re
 from operator import index as as_integer
+from pathlib import Path
+from random import randrange
 from uuid import UUID
 
 from tinyzim._cache import clusters as cluster_cache
-from tinyzim._errors import ZimError, ZimIOError
+from tinyzim._errors import ZimError, ZimIOError, ZimKeyError
 from tinyzim._order import cluster_order
 from tinyzim._store import Store
 
@@ -22,6 +26,18 @@ ARTICLE_LIST_ITEM_SIZE = 4
 LONGEST_COUNT = 10
 FIRST_VERSION_WITH_NEW_NAMESPACES = (6, 1)
 OLD_USER_NAMESPACES = (b"A", b"I", b"J", b"-")
+OLD_MEDIA_NAMESPACES = (b"I", b"J")
+MEDIA_TYPES = (b"image/", b"video/", b"audio/")
+TITLE_INDEX = (b"X", b"title/xapian")
+FULLTEXT_INDEXES = ((b"X", b"fulltext/xapian"), (b"Z", b"/fulltextIndex/xapian"))
+DEFAULT_ILLUSTRATION_SIZE = 48
+SQUARE_ILLUSTRATION = re.compile(rb"Illustration_(0|[1-9][0-9]*)x\1@1")
+FAVICONS = (
+    (b"-", b"favicon"),
+    (b"-", b"favicon.png"),
+    (b"I", b"favicon"),
+    (b"I", b"favicon.png"),
+)
 
 
 def get_cluster_cache_max_size():
@@ -186,6 +202,46 @@ class Archive:
         return len(store.namespace_range(articles))
 
     @property
+    def media_count(self):
+        store = self._store
+        counter = store.find(b"M", b"Counter")
+        if counter is not None:
+            content = store.content(store.follow_redirects(counter))
+            return _count_of_mime_types(content, MEDIA_TYPES)
+        return sum(len(store.namespace_range(name)) for name in OLD_MEDIA_NAMESPACES)
+
+    @property
+    def filename(self):
+        return Path(os.fsdecode(self._store.files[0]))
+
+    @property
+    def filesize(self):
+        return self._store.size
+
+    @property
+    def is_multipart(self):
+        return len(self._store.files) > 1
+
+    @property
+    def has_checksum(self):
+        return bool(self._store.checksum)
+
+    @property
+    def checksum(self):
+        return self._store.checksum.hex()
+
+    def check(self):
+        return self._store.has_correct_checksum()
+
+    @property
+    def has_title_index(self):
+        return self._store.find(*TITLE_INDEX) is not None
+
+    @property
+    def has_fulltext_index(self):
+        return self._first_found(FULLTEXT_INDEXES) is not None
+
+    @property
     def has_main_entry(self):
         return self._store.main_page < self._store.entry_count
 
@@ -207,6 +263,37 @@ class Archive:
             raise KeyError(name)
         return self._store.content(self._store.follow_redirects(found))
 
+    def get_metadata_item(self, name):
+        path = _to_bytes(name)
+        found = None if path is None else self._store.find(b"M", path)
+        if found is None:
+            raise ZimKeyError(name)
+        return self._item(found)
+
+    def has_illustration(self, size=None):
+        width = DEFAULT_ILLUSTRATION_SIZE if size is None else int(size)
+        return self._find_illustration(width, width, 1) is not None
+
+    def get_illustration_item(self, width=None, height=None, scale=None):
+        if width is None:
+            if height is not None or scale is not None:
+                raise ValueError("height and scale need width")
+            width = DEFAULT_ILLUSTRATION_SIZE
+        width = int(width)
+        height = width if height is None else int(height)
+        scale = 1 if scale is None else float(scale)
+        found = self._find_illustration(width, height, scale)
+        if found is None:
+            raise KeyError(f"no illustration {width}x{height}@{scale:g}")
+        return self._item(found)
+
+    def get_illustration_sizes(self):
+        names = map(SQUARE_ILLUSTRATION.fullmatch, map(_to_bytes, self.metadata_keys))
+        sizes = {int(name[1]) for name in names if name}
+        if self._first_found(FAVICONS) is not None:
+            sizes.add(DEFAULT_ILLUSTRATION_SIZE)
+        return sizes
+
     def get_entry_by_id(self, entry_id):
         index = as_integer(entry_id)
         if not 0 <= index < self._store.entry_count:
@@ -223,6 +310,74 @@ class Archive:
         if found is None:
             raise KeyError(path)
         return Entry(self._store, found)
+
+    def has_entry_by_title(self, title):
+        return self._find_title(title) is not None
+
+    def get_entry_by_title(self, title):
+        found = self._find_title(title)
+        if found is None:
+            raise KeyError(title)
+        return Entry(self._store, found)
+
+    def get_random_entry(self):
+        count, index_at = self._articles()
+        start = randrange(count) if count else 0
+        for step in range(count):
+            dirent = self._store.dirent(index_at((start + step) % count))
+            if not dirent.is_deprecated:
+                return Entry(self._store, dirent)
+        raise KeyError("the archive has no article")
+
+    def _item(self, dirent):
+        return Item(self._store, self._store.follow_redirects(dirent))
+
+    def _first_found(self, places):
+        for namespace, path in places:
+            found = self._store.find(namespace, path)
+            if found is not None:
+                return found
+        return None
+
+    def _find_illustration(self, width, height, scale):
+        name = f"Illustration_{width}x{height}@{scale:g}"
+        found = self._store.find(b"M", name.encode())
+        if found is None and width == height == DEFAULT_ILLUSTRATION_SIZE and scale == 1:
+            return self._first_found(FAVICONS)
+        return found
+
+    def _find_article_list(self):
+        if not self.has_new_namespace_scheme:
+            return None
+        return self._store.find(b"X", ARTICLE_LIST)
+
+    def _find_title(self, text):
+        title = _to_bytes(text)
+        if title is None:
+            return None
+        if self._find_article_list() is not None:
+            return self._store.find_article_title(title)
+        namespaces = (b"C",) if self.has_new_namespace_scheme else OLD_USER_NAMESPACES
+        for namespace in namespaces:
+            found = self._store.find_title(namespace, title)
+            if found is not None:
+                return found
+        return None
+
+    def _articles(self):
+        store = self._store
+        listing = self._find_article_list()
+        if listing is None:
+            namespace = b"C" if self.has_new_namespace_scheme else b"A"
+            articles = store.namespace_range(namespace)
+            return len(articles), articles.__getitem__
+        content = store.content(store.follow_redirects(listing))
+
+        def index_at(position):
+            start = position * ARTICLE_LIST_ITEM_SIZE
+            return int.from_bytes(content[start : start + ARTICLE_LIST_ITEM_SIZE], "little")
+
+        return len(content) // ARTICLE_LIST_ITEM_SIZE, index_at
 
     def _user_entries(self):
         if self.has_new_namespace_scheme:

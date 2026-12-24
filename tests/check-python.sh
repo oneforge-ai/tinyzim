@@ -37,6 +37,8 @@ done
 start large-content-sanitized env PYTHONPATH="$sanitized" \
     LD_PRELOAD="$sanitizers" ASAN_OPTIONS=detect_leaks=0 \
     python3 "$root/tests/test_python_large_content.py"
+start default-memory env PYTHONPATH="$package" \
+    python3 "$root/tests/test_python_default_memory.py"
 start clusters env PYTHONPATH="$package" LD_PRELOAD="$counter" \
     python3 "$root/tests/test_python_clusters.py"
 start leaks env PYTHONPATH="$sanitized" SANITIZERS="$sanitizers" \

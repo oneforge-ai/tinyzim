@@ -27,8 +27,10 @@ for entry in zim:
 
 ## Install it
 
-The module is not on PyPI. You need a C compiler, libzstd, and liblzma. On
-Ubuntu 24.04:
+The module is not on PyPI. You need a C compiler, libzstd, and liblzma. The
+page `docs/checks.md` of the repository has one install command for Debian 13
+and Ubuntu 24.04, for Fedora 45, and for Alpine 3.25. On Ubuntu 24.04, this
+shorter command is enough:
 
     sudo apt install gcc git libzstd-dev liblzma-dev python3-venv
 
@@ -47,7 +49,9 @@ for the build. At run time, the module needs no other Python package.
 The module reads the files that the C library reads: major versions 5 and 6,
 split archives, and archives in a different file (`docs/library.md`).
 
-We tested it only with CPython 3.12 on one x86-64 system with Ubuntu 24.04.
+We tested it only on x86-64, with CPython 3.12 to 3.15. The README of the
+repository has the systems and their versions. `docs/checks.md` names the
+systems where one part of the tests, the leak check, does not work.
 
 ## The calls
 
@@ -56,9 +60,49 @@ We tested it only with CPython 3.12 on one x86-64 system with Ubuntu 24.04.
 - `Archive`: `get_entry_by_path`, `has_entry_by_path`, `get_entry_by_id`,
   `_get_entry_by_id`, `all_entry_count`, `entry_count`, `article_count`,
   `main_entry`, `has_main_entry`, `get_metadata`, `metadata_keys`, `uuid`,
-  `has_new_namespace_scheme`, `for entry in archive`, and `with`.
+  `has_new_namespace_scheme`, `get_metadata_item`, `has_illustration`,
+  `get_illustration_item`, `get_illustration_sizes`, `get_entry_by_title`,
+  `has_entry_by_title`, `get_random_entry`, `has_checksum`, `checksum`,
+  `check`, `media_count`, `filename`, `filesize`, `is_multipart`,
+  `has_title_index`, `has_fulltext_index`, `for entry in archive`, and
+  `with`.
 - `Entry`: `path`, `title`, `is_redirect`, `get_redirect_entry`, `get_item`.
 - `Item`: `path`, `title`, `mimetype`, `content`, `size`.
+
+`check` reads the full file and compares its checksum. `has_title_index` and
+`has_fulltext_index` say that the file has a search index. This module cannot
+search in it.
+
+On 2026-12-24 we ran the calls from `get_metadata_item` to
+`has_fulltext_index`, but not `get_random_entry`, in this module and in libzim
+4.1.0. On 12 valid files, each answer was the same. We found these differences
+with small files that we made, and with files that libzim does not open:
+
+- **An absent name in `get_metadata_item`.** libzim gives `RuntimeError`. Here
+  the exception is a `RuntimeError` and also a `KeyError`, because
+  `get_metadata` gives `KeyError` here.
+- **`get_illustration_sizes`** gives each size for which `has_illustration` is
+  true. In an archive with the old namespaces, libzim does not give the sizes
+  of the `Illustration_` metadata. It also gives 10 for the name
+  `Illustration_010x010@1`, and it has no illustration of the size 10 then.
+- **An illustration that is a redirect.** libzim refuses it. Here the item is
+  the item of the target, as for `get_item`.
+- **`media_count`** reads the metadata `Counter` with the same code as
+  `article_count`. For a type that is there two times, it adds the two numbers,
+  and libzim uses the first one. It also counts a type with a space before it,
+  and libzim does not.
+- **`get_random_entry`** gives only an article, or an entry of the user if a new
+  archive has no list of articles. In such an archive, libzim also gave
+  metadata.
+- **A file with no checksum, and an archive in a different file.** libzim does
+  not open them, so we could not compare the answers. With no checksum,
+  `checksum` is an empty text and `check` is false, as the C++ page says. For
+  an archive in a different file, `filesize` is the size from the start of the
+  archive to the end of the file. It does not count bytes before the archive,
+  and it counts bytes after the archive.
+- **`get_entry_by_title` and `has_entry_by_title`** in an archive with the new
+  namespaces and no list of articles. libzim also finds a title in the
+  namespaces `-` and `I`. The module finds only a title in `C`.
 
 ## The calls that are absent
 
@@ -66,15 +110,11 @@ These names of libzim 4.1.0 are not here. A use of an absent name of
 `Archive` gives `AttributeError`. An import of an absent module, for example
 `import tinyzim.search`, gives `ModuleNotFoundError`.
 
-- `Archive`, methods: `check`, `find_by_path`, `find_by_title`,
-  `get_entry_by_title`, `get_illustration_item`,
-  `get_illustration_item_info`, `get_illustration_sizes`,
-  `get_illustrations_info`, `get_metadata_item`, `get_random_entry`,
-  `has_entry_by_title`, `has_illustration`, `iter_by_path`,
+- `Archive`, methods: `find_by_path`, `find_by_title`,
+  `get_illustration_item_info`, `get_illustrations_info`, `iter_by_path`,
   `iter_by_title`, `iter_efficient`.
-- `Archive`, attributes: `checksum`, `dirent_cache_current_size`,
-  `dirent_cache_max_size`, `filename`, `filesize`, `has_checksum`,
-  `has_fulltext_index`, `has_title_index`, `is_multipart`, `media_count`.
+- `Archive`, attributes: `dirent_cache_current_size`,
+  `dirent_cache_max_size`.
 - The modules `libzim.illustration`, `libzim.search`, `libzim.suggestion`,
   `libzim.version`, and `libzim.writer`.
 
@@ -83,7 +123,8 @@ These names of libzim 4.1.0 are not here. A use of an absent name of
 We wrote the module from the ZIM specification and from the public pages of
 [python-libzim](https://python-libzim.readthedocs.io/en/latest/api_reference/libzim.reader/)
 and [libzim](https://libzim.readthedocs.io/en/latest/api/classzim_1_1Archive.html).
-We did not read the code of libzim, and we did not run the module against it.
+We did not read the code of libzim. "The calls" tells which calls we compared
+with libzim 4.1.0.
 
 The pages do not agree in some places. Here the module does not do what one
 of the pages says:
@@ -140,8 +181,9 @@ Here the pages do not say what happens, and we made a choice:
   content of this cluster gives `ZimError`. This is not so for a cluster that
   the module does not keep (see below).
 
-The module does not compare the checksum of the file. `tinyzim check`, the
-command-line tool of the repository, does it.
+The module compares the checksum of the file only when you call `check`.
+`tinyzim check`, the command-line tool of the repository, also looks for other
+defects.
 
 ## The kept clusters
 

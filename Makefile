@@ -20,6 +20,7 @@ SHARED = $(BUILD)/libtinyzim.so
 SHARED_CFLAGS = $(LIB_CFLAGS) -fPIC -fvisibility=hidden
 ABI_VERSION := $(shell awk '$$2 == "TZ_ABI_VERSION" { print $$3 }' include/tinyzim.h)
 SONAME = libtinyzim.so.$(ABI_VERSION)
+EXPORTS = src/libtinyzim.map
 
 SRC = src/io.c src/archive.c src/entry.c src/content.c src/checksum.c
 HDR = include/tinyzim.h src/internal.h
@@ -33,6 +34,7 @@ ASAN_OBJ = $(SRC:src/%.c=$(BUILD)/asan/%.o) $(BUILD)/asan/codec.o
 M32_OBJ = $(SRC:src/%.c=$(BUILD)/m32/%.o) $(BUILD)/m32/codec_none.o
 PIC_OBJ = $(SRC:src/%.c=$(BUILD)/pic/%.o) $(BUILD)/pic/codec.o
 TEST_SHA = tests/sha256.c tests/sha256.h
+TEST_CLUSTER_WARNINGS = -Wno-error=unused-but-set-variable
 
 .PHONY: check check-ref check-lib check-m32 check-fuzz check-fuzz-articles \
 	check-large check-4g check-4g-blobs check-4g-window check-shared \
@@ -81,6 +83,8 @@ check: lib $(BUILD)/asan/test_tinyzim $(BUILD)/asan/test_entries \
 	python3 tests/check-lists.py $(BUILD)/asan/tz-lists $(BUILD)/asan/tinyzim
 	bash tests/check-find-max.sh $(BUILD)/asan/tinyzim
 	python3 tests/check-defects.py $(BUILD)/asan
+	python3 tests/check-extract.py $(BUILD)/asan/tinyzim
+	python3 tests/check-extract.py $(BUILD)/tinyzim
 	$(MAKE) --no-print-directory check-shared
 
 # The large file: the file of data/files-large.txt in
@@ -173,11 +177,19 @@ PY_MODULES = $(wildcard python/tinyzim/*.py)
 PY = $(BUILD)/python
 PY_ASAN = $(BUILD)/python-asan
 PY_LIB = tinyzim/_libtinyzim.so
+SANITIZER_DIR = $(BUILD)/sanitizer-runtime
 PIC_ASAN_CFLAGS = $(CFLAGS) -fno-sanitize-recover=all -fPIC -fvisibility=hidden
 PIC_ASAN_OBJ = $(SRC:src/%.c=$(BUILD)/pic-asan/%.o) $(BUILD)/pic-asan/codec.o
 
 check-python: $(PY)/$(PY_LIB) $(PY_ASAN)/$(PY_LIB) $(BUILD)/count-decoders.so
-	CC="$(CC)" bash tests/check-python.sh $(PY) $(PY_ASAN) $(BUILD)/count-decoders.so
+	@mkdir -p $(SANITIZER_DIR)
+	ldd $(PY_ASAN)/$(PY_LIB) | awk '$$1 ~ /^lib(a|ub)san\.so\./ { print $$1, $$3 }' \
+		| while read -r name path; do ln -sf "$$path" "$(SANITIZER_DIR)/$${name%.so.*}.so"; done
+	printf '#!/bin/sh\nexec $(CC) -B"%s/" "$$@"\n' "$(CURDIR)/$(SANITIZER_DIR)" \
+		> $(SANITIZER_DIR)/sanitizer-cc
+	chmod +x $(SANITIZER_DIR)/sanitizer-cc
+	PATH="$(CURDIR)/$(SANITIZER_DIR):$$PATH" CC=sanitizer-cc \
+		bash tests/check-python.sh $(PY) $(PY_ASAN) $(BUILD)/count-decoders.so
 
 $(PY)/$(PY_LIB): $(SHARED) $(PY_MODULES)
 	@mkdir -p $(@D)
@@ -243,8 +255,9 @@ lib: $(LIB)
 
 shared: $(SHARED)
 
-$(SHARED): $(PIC_OBJ)
-	$(CC) -shared -Wl,-z,defs -Wl,-soname,$(SONAME) $(PIC_OBJ) $(CODEC_LIBS) -o $@
+$(SHARED): $(PIC_OBJ) $(EXPORTS)
+	$(CC) -shared -Wl,-z,defs -Wl,-soname,$(SONAME) \
+		-Wl,--version-script=$(EXPORTS) $(PIC_OBJ) $(CODEC_LIBS) -o $@
 	ln -sf $(@F) $(BUILD)/$(SONAME)
 
 # The command-line tool, with no sanitizer: build/tinyzim.
@@ -325,7 +338,7 @@ $(BUILD)/m32/test_lists: tests/test_lists.c $(M32_OBJ) include/tinyzim.h
 # dump (tz-clusters), and the writer of the archive with one Zstandard
 # cluster of 64 MiB (mk-big-cluster, with no sanitizer).
 $(BUILD)/asan/test_cluster: tests/test_cluster.c $(ASAN_OBJ) include/tinyzim.h
-	$(CC) $(CFLAGS) $(INC) tests/test_cluster.c $(ASAN_OBJ) $(LDFLAGS) $(CODEC_LIBS) -o $@
+	$(CC) $(CFLAGS) $(TEST_CLUSTER_WARNINGS) $(INC) tests/test_cluster.c $(ASAN_OBJ) $(LDFLAGS) $(CODEC_LIBS) -o $@
 
 $(BUILD)/asan/tz-clusters: tests/tz-clusters.c $(ASAN_OBJ) include/tinyzim.h $(TEST_SHA)
 	$(CC) $(CFLAGS) $(INC) tests/tz-clusters.c tests/sha256.c $(ASAN_OBJ) $(LDFLAGS) $(CODEC_LIBS) -o $@
@@ -365,7 +378,7 @@ $(BUILD)/m32/test_window4g: tests/test_window4g.c tests/window4g.h $(M32_OBJ) in
 	$(CC) $(M32_CFLAGS) $(INC) tests/test_window4g.c $(M32_OBJ) -o $@
 
 $(BUILD)/m32/test_cluster: tests/test_cluster.c $(M32_OBJ) include/tinyzim.h
-	$(CC) $(M32_CFLAGS) -DTZ_TEST_NO_CODECS $(INC) tests/test_cluster.c $(M32_OBJ) -o $@
+	$(CC) $(M32_CFLAGS) $(TEST_CLUSTER_WARNINGS) -DTZ_TEST_NO_CODECS $(INC) tests/test_cluster.c $(M32_OBJ) -o $@
 
 $(BUILD)/m32/test_articles: tests/test_articles.c $(M32_OBJ) $(HDR)
 	$(CC) $(M32_CFLAGS) $(INC) tests/test_articles.c $(M32_OBJ) -o $@

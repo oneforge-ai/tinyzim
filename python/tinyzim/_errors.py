@@ -1,4 +1,11 @@
-from tinyzim._native import ERR_FORMAT, ERR_IO, ERR_NOMEM, OK, library
+from tinyzim._native import (
+    ERR_FORMAT,
+    ERR_IO,
+    ERR_NOMEM,
+    ERR_NOT_FOUND,
+    OK,
+    library,
+)
 
 
 class ZimError(RuntimeError):
@@ -9,6 +16,11 @@ class ZimError(RuntimeError):
 
 class ZimIOError(ZimError, OSError):
     pass
+
+
+class ZimKeyError(ZimError, KeyError):
+    def __init__(self, key):
+        super().__init__(key, ERR_NOT_FOUND)
 
 
 def check(code, subject):
